@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Universal Tactical Shooter</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #eef;
+            overflow: hidden; /* スクロール禁止 */
+            touch-action: none; /* スマホでのブラウザ操作無効化 */
+            font-family: 'Helvetica Neue', Arial, sans-serif;
+            user-select: none; /* 文字選択禁止 */
+            -webkit-user-select: none;
+        }
+        canvas {
+            display: block;
+            background-color: #ffffff;
+            width: 100%;
+            height: 100%;
+        }
+        /* UIレイヤー */
+        #ui {
+            position: absolute;
+            top: 15px;
+            left: 20px;
+            pointer-events: none;
+            color: #333;
+            z-index: 10;
+        }
+        /* スタート・リザルト画面 */
+        #overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(255,255,255,0.92);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+            transition: opacity 0.3s;
+        }
+        h1 {
+            margin: 0 0 10px 0;
+            font-size: 32px;
+            letter-spacing: 2px;
+            color: #333;
+            text-align: center;
+        }
+        p {
+            margin: 5px 0;
+            color: #666;
+            font-size: 16px;
+        }
+        .btn {
+            margin-top: 30px;
+            padding: 15px 50px;
+            background: #333;
+            color: white;
+            font-size: 18px;
+            font-weight: bold;
+            border-radius: 50px;
+            cursor: pointer;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+            transition: transform 0.1s;
+        }
+        .btn:active {
+            transform: scale(0.95);
+        }
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+    <!-- スコア表示 -->
+    <div id="ui">
+        <div style="font-size:12px; letter-spacing:1px; color:#888;">MISSION STATUS</div>
+        <div id="scoreDisplay" style="font-size:24px; font-weight:bold;">SCORE: 0</div>
+    </div>
+
+    <!-- スタート・ゲームオーバー画面 -->
+    <div id="overlay">
+        <h1 id="titleText">TACTICAL<br>SHOOTER</h1>
+        <p id="subText">MOVE TO CONTROL</p>
+        <p id="finalScore" style="display:none; font-size:20px; color:#333; font-weight:bold;"></p>
+        <div class="btn" id="startBtn">START MISSION</div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreDisplay = document.getElementById('scoreDisplay');
+        const overlay = document.getElementById('overlay');
+        const startBtn = document.getElementById('startBtn');
+        const titleText = document.getElementById('titleText');
+        const subText = document.getElementById('subText');
+        const finalScore = document.getElementById('finalScore');
+
+        // --- 画面リサイズ対応 ---
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- 設定 ---
+        const SHOT_INTERVAL = 8;
+        
+        // --- ゲーム状態 ---
+        let gameState = 'menu'; // menu, playing, gameover
+        let score = 0;
+        let frameCount = 0;
+        
+        // 自機の目標地点（ここに向かって移動する）
+        let targetX = window.innerWidth / 2;
+        let targetY = window.innerHeight - 100;
+
+        // --- オブジェクト ---
+        const player = { x: targetX, y: targetY, size: 12, hitSize: 7 };
+        let pBullets = [];
+        let enemies = [];
+        let eBullets = [];
+        let particles = [];
+
+        // --- 入力処理（PCとスマホの挙動を分ける重要部分） ---
+        function handleInput(x, y, isTouch) {
+            if (gameState === 'playing') {
+                targetX = x;
+                if (isTouch) {
+                    // スマホ: 指で隠れないように、タッチ位置の少し上に自機を持ってくる
+                    targetY = y - 70; 
+                } else {
+                    // PC: マウスカーソルの位置にそのまま追従
+                    targetY = y;
+                }
+            }
+        }
+
+        // マウス操作
+        canvas.addEventListener('mousemove', e => {
+            // マウスボタンを押していなくても追従させる（PCゲームの標準的な挙動）
+            handleInput(e.clientX, e.clientY, false);
+        });
+
+        // タッチ操作
+        canvas.addEventListener('touchstart', e => {
+            e.preventDefault();
+            handleInput(e.touches[0].clientX, e.touches[0].clientY, true);
+        }, { passive: false });
+
+        canvas.addEventListener('touchmove', e => {
+            e.preventDefault(); // スクロール防止
+            handleInput(e.touches[0].clientX, e.touches[0].clientY, true);
+        }, { passive: false });
+
+        // スタートボタン処理
+        startBtn.addEventListener('click', () => {
+            startGame();
+        });
+        // スマホでボタンが押しにくい場合の対策（touchstartでも反応させる）
+        startBtn.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            startGame();
+        });
+
+        function startGame() {
+            overlay.classList.add('hidden');
+            resetGame();
+        }
+
+        function resetGame() {
+            score = 0;
+            frameCount = 0;
+            pBullets = [];
+            enemies = [];
+            eBullets = [];
+            particles = [];
+            gameState = 'playing';
+            
+            // リサイズ再確認
+            resize();
+            
+            // 自機初期位置
+            player.x = canvas.width/2;
+            player.y = canvas.height - 100;
+            targetX = player.x;
+            targetY = player.y;
+            
+            loop();
+        }
+
+        // --- メインループ ---
+        function loop() {
+            if (gameState !== 'playing') return;
+
+            // 自機の移動（スムーズに追従）
+            player.x += (targetX - player.x) * 0.25;
+            player.y += (targetY - player.y) * 0.25;
+
+            // 画面外に出ないように制限
+            player.x = Math.max(player.size, Math.min(canvas.width - player.size, player.x));
+            player.y = Math.max(player.size, Math.min(canvas.height - player.size, player.y));
+
+            update();
+            draw();
+
+            frameCount++;
+            requestAnimationFrame(loop);
+        }
+
+        function update() {
+            // 自機ショット
+            if (frameCount % SHOT_INTERVAL === 0) {
+                pBullets.push({ x: player.x, y: player.y - 20 });
+            }
+
+            spawnEnemies();
+            
+            // 自機弾の移動
+            for (let i = pBullets.length - 1; i >= 0; i--) {
+                pBullets[i].y -= 15;
+                if (pBullets[i].y < -10) pBullets.splice(i, 1);
+            }
+
+            updateEnemies();
+            updateEnemyBullets();
+            updateParticles();
+
+            scoreDisplay.innerText = `SCORE: ${score}`;
+        }
+
+        function spawnEnemies() {
+            // スコアに応じて敵が増える
+            const spawnRate = Math.max(20, 60 - Math.floor(score / 150));
+            
+            if (frameCount % spawnRate === 0) {
+                const rand = Math.random();
+                let type, hp, color, shape, speed;
+
+                if (rand < 0.45) { 
+                    // 三角（速い・一撃離脱）
+                    type = 'triangle'; hp = 2; color = '#e6b800'; shape = 'triangle';
+                    // 画面の高さに応じて速度調整（PC/スマホ差分吸収）
+                    speed = (canvas.height / 180) + Math.random(); 
+                } else if (rand < 0.90) { 
+                    // 四角（遅い・狙い撃ち）
+                    type = 'square'; hp = 5; color = '#d4a000'; shape = 'square';
+                    speed = (canvas.height / 400) + Math.random();
+                } else { 
+                    // 丸（レア・連射）
+                    type = 'circle'; hp = 8; color = '#d00'; shape = 'circle';
+                    speed = canvas.height / 250;
+                }
+
+                enemies.push({
+                    x: Math.random() * (canvas.width - 40) + 20,
+                    y: -40,
+                    type: type, hp: hp, color: color, shape: shape,
+                    size: 18, speed: speed, hasShot: false
+                });
+            }
+        }
+
+        function updateEnemies() {
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                let e = enemies[i];
+                e.y += e.speed;
+
+                // 攻撃ロジック
+                if (e.y > 0 && e.y < canvas.height) {
+                    if ((e.type === 'triangle' || e.type === 'square') && !e.hasShot) {
+                        // 画面の上の方で撃つ（PC/スマホ比率対応）
+                        let triggerY = (e.type === 'triangle') ? canvas.height * 0.2 : canvas.height * 0.3;
+                        if (e.y > triggerY) {
+                            const angle = Math.atan2(player.y - e.y, player.x - e.x);
+                            // 弾速も画面サイズに合わせて少し調整してもいいが、固定でOK
+                            fireEnemyBullet(e.x, e.y, angle, 5, e.color);
+                            e.hasShot = true;
+                        }
+                    }
+                    if (e.type === 'circle' && frameCount % 25 === 0) {
+                        const angle = Math.atan2(player.y - e.y, player.x - e.x);
+                        fireEnemyBullet(e.x, e.y, angle, 6, '#d00');
+                    }
+                }
+
+                // 自機との衝突
+                const dist = Math.hypot(player.x - e.x, player.y - e.y);
+                if (dist < player.hitSize + e.size) {
+                    gameOver();
+                    return;
+                }
+
+                // 自機弾との衝突
+                for (let j = pBullets.length - 1; j >= 0; j--) {
+                    let b = pBullets[j];
+                    if (Math.abs(b.x - e.x) < e.size + 10 && Math.abs(b.y - e.y) < e.size + 10) {
+                        createParticles(e.x, e.y, e.color, 2);
+                        pBullets.splice(j, 1);
+                        e.hp--;
+                        if (e.hp <= 0) {
+                            createParticles(e.x, e.y, e.color, 10);
+                            score += (e.type === 'circle' ? 100 : 30);
+                            enemies.splice(i, 1);
+                            break;
+                        }
+                    }
+                }
+
+                if (e.y > canvas.height + 50) enemies.splice(i, 1);
+            }
+        }
+
+        function fireEnemyBullet(x, y, angle, speed, color) {
+            eBullets.push({
+                x: x, y: y,
+                vx: Math.cos(angle) * speed,
+                vy: Math.sin(angle) * speed,
+                color: color
+            });
+        }
+
+        function updateEnemyBullets() {
+            for (let i = eBullets.length - 1; i >= 0; i--) {
+                let b = eBullets[i];
+                b.x += b.vx;
+                b.y += b.vy;
+
+                // 衝突判定
+                const dist = Math.hypot(player.x - b.x, player.y - b.y);
+                if (dist < player.hitSize + 5) { 
+                    gameOver();
+                    return;
+                }
+
+                if (b.x < -50 || b.x > canvas.width + 50 || b.y > canvas.height + 50) {
+                    eBullets.splice(i, 1);
+                }
+            }
+        }
+
+        function createParticles(x, y, color, count) {
+            for(let i=0; i<count; i++){
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 8,
+                    vy: (Math.random() - 0.5) * 8,
+                    life: 1.0,
+                    color: color
+                });
+            }
+        }
+
+        function updateParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.05;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+        }
+
+        function gameOver() {
+            gameState = 'gameover';
+            createParticles(player.x, player.y, '#333', 40);
+            
+            // 少し遅れてUI表示
+            setTimeout(() => {
+                overlay.classList.remove('hidden');
+                titleText.innerHTML = "MISSION<br>FAILED";
+                titleText.style.color = "#d00";
+                subText.style.display = "none";
+                finalScore.style.display = "block";
+                finalScore.innerText = `FINAL SCORE: ${score}`;
+                startBtn.innerText = "RETRY MISSION";
+            }, 500);
+        }
+
+        function draw() {
+            // 画面クリア
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 自機
+            ctx.fillStyle = '#333';
+            ctx.beginPath();
+            ctx.moveTo(player.x, player.y - player.size*1.5);
+            ctx.lineTo(player.x - player.size, player.y + player.size);
+            ctx.lineTo(player.x, player.y + player.size/2);
+            ctx.lineTo(player.x + player.size, player.y + player.size);
+            ctx.fill();
+            // コア
+            ctx.fillStyle = '#f00';
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, 3, 0, Math.PI*2);
+            ctx.fill();
+
+            // 自機弾
+            ctx.fillStyle = '#000';
+            pBullets.forEach(b => {
+                ctx.fillRect(b.x - 2, b.y, 4, 15);
+            });
+
+            // 敵
+            enemies.forEach(e => {
+                ctx.fillStyle = e.color;
+                if (e.shape === 'triangle') {
+                    ctx.beginPath();
+                    ctx.moveTo(e.x, e.y + e.size); 
+                    ctx.lineTo(e.x - e.size, e.y - e.size);
+                    ctx.lineTo(e.x + e.size, e.y - e.size);
+                    ctx.fill();
+                } else if (e.shape === 'square') {
+                    ctx.fillRect(e.x - e.size, e.y - e.size, e.size*2, e.size*2);
+                } else if (e.shape === 'circle') {
+                    ctx.beginPath();
+                    ctx.arc(e.x, e.y, e.size, 0, Math.PI*2);
+                    ctx.fill();
+                    ctx.fillStyle = '#fff'; 
+                    ctx.fillRect(e.x - 2, e.y - 8, 4, 16);
+                    ctx.fillRect(e.x - 8, e.y - 2, 16, 4);
+                }
+            });
+
+            // 敵弾
+            eBullets.forEach(b => {
+                ctx.fillStyle = b.color;
+                ctx.beginPath();
+                ctx.arc(b.x, b.y, 6, 0, Math.PI*2);
+                ctx.fill();
+            });
+
+            // エフェクト
+            particles.forEach(p => {
+                ctx.fillStyle = p.color;
+                ctx.globalAlpha = p.life;
+                ctx.fillRect(p.x, p.y, 5, 5);
+                ctx.globalAlpha = 1.0;
+            });
+        }
+    </script>
+</body>
+</html>
